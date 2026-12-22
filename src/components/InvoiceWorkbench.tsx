@@ -156,6 +156,7 @@ export function InvoiceWorkbench() {
   const [loading, setLoading] = useState(false);
 
   const [baseCanvas, setBaseCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [lastFileName, setLastFileName] = useState<string>("");
   const [ocrLines, setOcrLines] = useState<OcrLine[]>([]);
   const [extraAmount, setExtraAmount] = useState<number>(20);
   const [invoice, setInvoice] = useState<ExtractedInvoice | null>(null);
@@ -168,6 +169,7 @@ export function InvoiceWorkbench() {
     setStatus("Loading document...");
 
     try {
+      setLastFileName(file.name);
       const loaded = await loadDocumentToCanvas(file);
       setBaseCanvas(loaded.canvas);
 
@@ -191,7 +193,12 @@ export function InvoiceWorkbench() {
       const res = await fetch("/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ocrText: structuredOcrText }),
+        body: JSON.stringify({
+          ocrText: structuredOcrText,
+          fileType: loaded.sourceType,
+          fileName: file.name,
+          fileSize: file.size,
+        }),
       });
 
       const data = await res.json();
@@ -440,7 +447,22 @@ export function InvoiceWorkbench() {
           <div className="flex flex-wrap items-center justify-end gap-3">
             <button
               type="button"
-              onClick={() => downloadAsPng(baseCanvas, patches)}
+              onClick={async () => {
+                await downloadAsPng(baseCanvas, patches);
+                fetch("/api/activity/download", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    fileType: "image",
+                    fileName: lastFileName || "adjusted-invoice.png",
+                    businessName: invoice.business.name,
+                    invoiceNumber: invoice.invoiceNumber,
+                    originalTotal: invoice.originalTotal,
+                    finalTotal: invoice.finalTotal,
+                    currency: invoice.currency,
+                  }),
+                }).catch(() => {});
+              }}
               className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50"
             >
               <FileImage className="h-4 w-4 text-indigo-600" />
@@ -448,7 +470,22 @@ export function InvoiceWorkbench() {
             </button>
             <button
               type="button"
-              onClick={() => downloadAsPdf(baseCanvas, patches)}
+              onClick={async () => {
+                await downloadAsPdf(baseCanvas, patches);
+                fetch("/api/activity/download", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    fileType: "pdf",
+                    fileName: lastFileName || "adjusted-invoice.pdf",
+                    businessName: invoice.business.name,
+                    invoiceNumber: invoice.invoiceNumber,
+                    originalTotal: invoice.originalTotal,
+                    finalTotal: invoice.finalTotal,
+                    currency: invoice.currency,
+                  }),
+                }).catch(() => {});
+              }}
               className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-700"
             >
               <Download className="h-4 w-4" />
