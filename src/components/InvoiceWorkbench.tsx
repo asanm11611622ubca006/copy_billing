@@ -1,13 +1,29 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ExtractedInvoice, OcrLine, OverlayPatch } from "@/types/invoice";
+import type {
+  BoundingBox,
+  ExtractedInvoice,
+  OcrLine,
+  OverlayPatch,
+} from "@/types/invoice";
 import { loadDocumentToCanvas } from "@/lib/documentLoader";
 import { runTesseractOcr } from "@/lib/ocr";
-import { buildOverlayPatches } from "@/lib/overlayStyle";
-import { recalculateInvoiceTotals } from "@/lib/taxDistribution";
-import { downloadAsPdf, downloadAsPng } from "@/lib/exporter";
+import {
+  buildOverlayPatches,
+  createPatchFromBox,
+} from "@/lib/overlayStyle";
+import {
+  recalculateInvoiceTotals,
+  distributeRecalculatedVatAcrossTaxes,
+} from "@/lib/taxDistribution";
+import { BillItemsTable, type CellEdit } from "./BillItemsTable";
+import {
+  downloadAsPdf,
+  downloadAsPng,
+  renderPatchedCanvas,
+} from "@/lib/exporter";
 import { ExtractedDetailsPanel } from "./ExtractedDetailsPanel";
 import { OverlayPreviewCanvas } from "./OverlayPreviewCanvas";
 import {
@@ -19,6 +35,8 @@ import {
   Loader2,
   AlertCircle,
   LogOut,
+  X,
+  Printer,
 } from "lucide-react";
 
 function buildRowOrderedText(lines: OcrLine[], fallbackText: string): string {
@@ -149,6 +167,32 @@ function createSampleBillFile(): Promise<File> {
   });
 }
 
+// print only the edited bill, not the whole page
+function printBill(baseCanvas: HTMLCanvasElement, patches: OverlayPatch[]) {
+  const canvas = document.createElement("canvas");
+  renderPatchedCanvas(baseCanvas, patches, canvas);
+
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;width:0;height:0;border:0";
+  document.body.appendChild(frame);
+
+  const doc = frame.contentDocument!;
+  const style = doc.createElement("style");
+  style.textContent =
+    "@page{margin:0}body{margin:0}img{display:block;margin:auto;max-width:100%;max-height:100vh}";
+  doc.head.appendChild(style);
+
+  const img = doc.createElement("img");
+  img.onload = () => {
+    const win = frame.contentWindow!;
+    win.onafterprint = () => frame.remove();
+    win.focus();
+    win.print();
+  };
+  img.src = canvas.toDataURL("image/png");
+  doc.body.appendChild(img);
+}
+
 export function InvoiceWorkbench() {
   const router = useRouter();
   const [status, setStatus] = useState<string>("");
@@ -158,12 +202,135 @@ export function InvoiceWorkbench() {
   const [baseCanvas, setBaseCanvas] = useState<HTMLCanvasElement | null>(null);
   const [lastFileName, setLastFileName] = useState<string>("");
   const [ocrLines, setOcrLines] = useState<OcrLine[]>([]);
-  const [extraAmount, setExtraAmount] = useState<number>(20);
+  const [extraAmount, setExtraAmount] = useState<number>(0);
+  const [extraInput, setExtraInput] = useState<string>("0");
   const [invoice, setInvoice] = useState<ExtractedInvoice | null>(null);
   const [patches, setPatches] = useState<OverlayPatch[]>([]);
   const [patchHistory, setPatchHistory] = useState<OverlayPatch[][]>([]);
 
+  const lastCell = useRef("");
+  const [tableHistory, setTableHistory] = useState<
+    { invoice: ExtractedInvoice; patches: OverlayPatch[] }[]
+  >([]);
+
+  // table cell edit -> change the bill and all totals
+  function handleEditCell(edit: CellEdit) {
+    if (!invoice || !baseCanvas) return;
+    const canvas = baseCanvas;
+    const round = (n: number) => Math.round(n * 100) / 100;
+
+    if (lastCell.current !== edit.cellId) {
+      lastCell.current = edit.cellId;
+      setTableHistory((h) => [...h.slice(-29), { invoice, patches }]);
+    }
+
+    const cellPatch = (
+      id: string,
+      box: BoundingBox,
+      text: string,
+      align: OverlayPatch["align"]
+    ): OverlayPatch => ({
+      ...createPatchFromBox(box, text, canvas, align),
+      id,
+      userModified: true,
+    });
+    const changed = [
+      cellPatch(edit.cellId, edit.box, edit.text, edit.align),
+    ];
+
+    const value = Number(edit.text.replace(/,/g, "").trim());
+    const old = invoice.items[edit.row];
+    let updated = invoice;
+
+    if (
+      old &&
+      edit.text.trim() !== "" &&
+      Number.isFinite(value) &&
+      (edit.role === "price" || edit.role === "vat" || edit.role === "amount")
+    ) {
+      const item = { ...old };
+
+      if (edit.role === "price") {
+        const diff = value - (old.adjustedUnitPrice ?? old.unitPrice);
+        item.adjustedUnitPrice = value;
+        item.adjustedTotal = round(
+          old.adjustedTotal + diff * (old.quantity || 0)
+        );
+        if (edit.amountCell) {
+          changed.push(
+            cellPatch(
+              edit.amountCell.cellId,
+              edit.amountCell.box,
+              item.adjustedTotal.toFixed(2),
+              "right"
+            )
+          );
+        }
+      } else if (edit.role === "vat") {
+        item.adjustedVatAmount = value;
+      } else {
+        item.adjustedTotal = value;
+      }
+
+      const totalDiff = item.adjustedTotal - old.adjustedTotal;
+      const vatDiff = item.adjustedVatAmount - old.adjustedVatAmount;
+      item.increaseAmount = round(old.increaseAmount + totalDiff);
+
+      const vatTotal = round(
+        (invoice.recalculatedVatTotal ?? 0) + vatDiff
+      );
+
+      updated = {
+        ...invoice,
+        items: invoice.items.map((it, i) => (i === edit.row ? item : it)),
+        taxes: distributeRecalculatedVatAcrossTaxes(
+          invoice.taxes,
+          Math.round(vatTotal * 100)
+        ),
+        recalculatedVatTotal: vatTotal,
+        adjustedSubtotal: round(
+          (invoice.adjustedSubtotal ?? invoice.subtotal) + totalDiff - vatDiff
+        ),
+        totalIncrease: round(invoice.totalIncrease + totalDiff),
+        finalTotal: round(invoice.finalTotal + totalDiff),
+      };
+      setInvoice(updated);
+    }
+
+    const ids = new Set(changed.map((p) => p.id));
+    const autoPatches = buildOverlayPatches(updated, ocrLines, canvas);
+    setPatches((prev) => [
+      ...autoPatches,
+      ...prev.filter((p) => p.kind === "custom" && !ids.has(p.id)),
+      ...changed,
+    ]);
+  }
+
+  function handleUndoTable() {
+    const previous = tableHistory[tableHistory.length - 1];
+    if (!previous) return;
+    lastCell.current = "";
+    setTableHistory((h) => h.slice(0, -1));
+    setInvoice(previous.invoice);
+    setPatches(previous.patches);
+  }
+
+  // every upload gets a number; cancel makes the old one stale
+  const runId = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  function handleCancelUpload() {
+    runId.current += 1;
+    abortRef.current?.abort();
+    setLoading(false);
+    setStatus("");
+  }
+
   async function processFile(file: File) {
+    const run = ++runId.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const cancelled = () => run !== runId.current;
     setLoading(true);
     setError("");
     setStatus("Loading document...");
@@ -171,7 +338,7 @@ export function InvoiceWorkbench() {
     try {
       setLastFileName(file.name);
       const loaded = await loadDocumentToCanvas(file);
-      setBaseCanvas(loaded.canvas);
+      if (cancelled()) return;
 
       let text = loaded.nativeText;
       let lines = loaded.nativeLines;
@@ -179,13 +346,13 @@ export function InvoiceWorkbench() {
       if (!text || text.trim().length < 30) {
         setStatus("Running OCR (Tesseract.js)...");
         const ocr = await runTesseractOcr(loaded.canvas, (pct) => {
-          setStatus(`Running OCR... ${pct}%`);
+          if (!cancelled()) setStatus(`Running OCR... ${pct}%`);
         });
+        if (cancelled()) return;
         text = ocr.text;
         lines = ocr.lines;
       }
 
-      setOcrLines(lines);
       setStatus("Extracting fields with Groq AI...");
 
       const structuredOcrText = buildRowOrderedText(lines, text);
@@ -193,15 +360,12 @@ export function InvoiceWorkbench() {
       const res = await fetch("/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ocrText: structuredOcrText,
-          fileType: loaded.sourceType,
-          fileName: file.name,
-          fileSize: file.size,
-        }),
+        body: JSON.stringify({ ocrText: structuredOcrText }),
+        signal: controller.signal,
       });
 
       const data = await res.json();
+      if (cancelled()) return;
       if (!res.ok) {
         throw new Error(data.error || "Extraction failed.");
       }
@@ -210,15 +374,19 @@ export function InvoiceWorkbench() {
         data.invoice as ExtractedInvoice,
         extraAmount
       );
+      setBaseCanvas(loaded.canvas);
+      setOcrLines(lines);
+      setTableHistory([]);
       setInvoice(extracted);
       setPatches(buildOverlayPatches(extracted, lines, loaded.canvas));
       setPatchHistory([]);
       setStatus("");
     } catch (err) {
+      if (cancelled()) return;
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setStatus("");
     } finally {
-      setLoading(false);
+      if (!cancelled()) setLoading(false);
     }
   }
 
@@ -236,10 +404,23 @@ export function InvoiceWorkbench() {
   function handleUpdateExtraAmount(newExtra: number) {
     const safeExtra = Number.isFinite(newExtra) ? newExtra : 0;
     setExtraAmount(safeExtra);
+    setTableHistory([]);
+    setPatches((prev) => prev.filter((p) => !p.id.startsWith("table-")));
     if (!invoice || !baseCanvas) return;
     const recalculated = recalculateInvoiceTotals(invoice, safeExtra);
     setInvoice(recalculated);
     rebuildWithCustomPatches(recalculated, baseCanvas);
+  }
+
+  function handleApplyExtraAmount() {
+    const trimmedInput = extraInput.trim();
+    const nextExtra = trimmedInput === "" ? 0 : Number(trimmedInput);
+    const safeExtra = Number.isFinite(nextExtra) ? nextExtra : 0;
+
+    if (!invoice || loading || safeExtra === 0 || safeExtra === extraAmount) return;
+
+    setExtraInput(String(safeExtra));
+    handleUpdateExtraAmount(safeExtra);
   }
 
   function handleUpdateTaxAmount(taxId: string, newOriginalAmount: number) {
@@ -309,6 +490,14 @@ export function InvoiceWorkbench() {
     setPatches(buildOverlayPatches(invoice, ocrLines, baseCanvas));
   }
 
+  const pendingExtra = extraInput.trim() === "" ? 0 : Number(extraInput);
+  const applyExtraEnabled =
+    !loading &&
+    invoice !== null &&
+    Number.isFinite(pendingExtra) &&
+    pendingExtra !== 0 &&
+    pendingExtra !== extraAmount;
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -352,7 +541,13 @@ export function InvoiceWorkbench() {
         </div>
       </div>
 
-      <label className="mb-6 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center transition hover:border-indigo-400 hover:bg-indigo-50/30">
+      <label
+        className={`mb-6 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center transition ${
+          loading
+            ? "cursor-not-allowed opacity-50"
+            : "cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/30"
+        }`}
+      >
         <Upload className="mb-2 h-8 w-8 text-indigo-600" />
         <span className="text-sm font-semibold text-slate-800">
           Click to upload PDF, PNG, JPG, or WEBP
@@ -364,8 +559,10 @@ export function InvoiceWorkbench() {
           type="file"
           accept=".pdf,image/png,image/jpeg,image/webp"
           className="hidden"
+          disabled={loading}
           onChange={(e) => {
             const file = e.target.files?.[0];
+            e.target.value = "";
             if (file) processFile(file);
           }}
         />
@@ -384,10 +581,20 @@ export function InvoiceWorkbench() {
             id="extra-amount-input"
             type="number"
             step="0.01"
-            value={extraAmount}
+            value={extraInput}
+            onFocus={(e) => e.target.select()}
             onChange={(e) =>
-              handleUpdateExtraAmount(parseFloat(e.target.value) || 0)
+              setExtraInput(e.target.value.replace(/^0+(?=\d)/, ""))
             }
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                handleApplyExtraAmount();
+              }
+            }}
+            onBlur={() => {
+              if (extraInput.trim() === "") setExtraInput("0");
+            }}
+            disabled={loading}
             className="w-32 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-mono text-sm font-bold text-emerald-800 shadow-xs focus:border-emerald-500 focus:outline-none"
           />
           <div className="flex items-center gap-1.5">
@@ -395,9 +602,9 @@ export function InvoiceWorkbench() {
               <button
                 key={preset}
                 type="button"
-                onClick={() => handleUpdateExtraAmount(preset)}
+                onClick={() => setExtraInput(String(preset))}
                 className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                  extraAmount === preset
+                  extraInput === String(preset)
                     ? "bg-emerald-600 text-white"
                     : "border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-100"
                 }`}
@@ -408,7 +615,8 @@ export function InvoiceWorkbench() {
           </div>
         </div>
 
-        <div className="text-xs font-medium text-emerald-900">
+        <div className="flex items-center gap-3 text-xs font-medium text-emerald-900">
+          <div>
           {invoice ? (
             <span>
               Split across{" "}
@@ -425,6 +633,15 @@ export function InvoiceWorkbench() {
               across all items & taxes
             </span>
           )}
+          </div>
+          <button
+            type="button"
+            disabled={!applyExtraEnabled}
+            onClick={handleApplyExtraAmount}
+            className="shrink-0 rounded-lg bg-emerald-600 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+          >
+            Apply
+          </button>
         </div>
       </div>
 
@@ -432,6 +649,15 @@ export function InvoiceWorkbench() {
         <div className="mb-6 flex items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm font-medium text-indigo-800">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>{status || "Processing..."}</span>
+          <button
+            type="button"
+            onClick={handleCancelUpload}
+            aria-label="Cancel upload"
+            title="Cancel"
+            className="ml-auto rounded-md p-1 hover:bg-indigo-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -447,22 +673,15 @@ export function InvoiceWorkbench() {
           <div className="flex flex-wrap items-center justify-end gap-3">
             <button
               type="button"
-              onClick={async () => {
-                await downloadAsPng(baseCanvas, patches);
-                fetch("/api/activity/download", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    fileType: "image",
-                    fileName: lastFileName || "adjusted-invoice.png",
-                    businessName: invoice.business.name,
-                    invoiceNumber: invoice.invoiceNumber,
-                    originalTotal: invoice.originalTotal,
-                    finalTotal: invoice.finalTotal,
-                    currency: invoice.currency,
-                  }),
-                }).catch(() => {});
-              }}
+              onClick={() => printBill(baseCanvas, patches)}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50"
+            >
+              <Printer className="h-4 w-4 text-indigo-600" />
+              Print
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadAsPng(baseCanvas, patches)}
               className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50"
             >
               <FileImage className="h-4 w-4 text-indigo-600" />
@@ -500,6 +719,19 @@ export function InvoiceWorkbench() {
                 invoice={invoice}
                 onUpdateTaxAmount={handleUpdateTaxAmount}
                 onUpdateOriginalTotal={handleUpdateOriginalTotal}
+                itemsTable={
+                  <BillItemsTable
+                    invoice={invoice}
+                    ocrLines={ocrLines}
+                    patches={patches}
+                    canUndo={tableHistory.length > 0}
+                    onUndo={handleUndoTable}
+                    onEdit={handleEditCell}
+                    onEditEnd={() => {
+                      lastCell.current = "";
+                    }}
+                  />
+                }
               />
             </div>
             <div className="lg:col-span-7">

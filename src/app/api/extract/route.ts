@@ -54,6 +54,10 @@ Given raw OCR text (and optional line text) from an uploaded bill or invoice, ex
   "paymentLabel": "string (e.g. EFT Cards, Cash, Card if a payment line equals the total)",
   "paymentAmount": 0,
   "rawPaymentText": "string (exact numeric/currency text on the payment line, e.g. '540.22')",
+  "table": {
+    "headers": ["string (every column heading of the item table, exactly as printed, left to right)"],
+    "rows": [["string (cell text exactly as printed, one entry per heading, same order)"]]
+  },
   "websiteLinks": ["string"],
   "otherText": ["string (any remaining notes, payment terms, cashier/table info, footer text)"]
 }
@@ -64,7 +68,8 @@ Rules:
 3. Verify arithmetic: if OCR dropped a decimal point (e.g. "2800" instead of "28.00" when Qty is 5 and Amount is 140.00, or "14000" instead of "140.00"), correct the numeric value using Rate * Qty ~= Amount and Subtotal + VAT ~= Total, while keeping rawTotalText / rawVatText as the exact substring from the OCR text so coordinates still match.
 4. Extract EVERY separate tax/VAT line (such as "Total VAT Amount", "VAT 5%", "Municipality Fee", "Service Tax") into "taxes". If a receipt only shows one summary VAT line (e.g. "Total VAT Amount: 25.73" or "VAT: 47.62"), put that single line in "taxes". Do not include a separate +20.00 line.
 5. "rawAmountText" and "originalTotalRawText" must match the exact substring printed on the bill so the UI can locate their coordinates.
-6. If a field is not present on the bill, use "" for strings, [] for arrays, and 0 for numbers.`;
+6. If a field is not present on the bill, use "" for strings, [] for arrays, and 0 for numbers.
+7. "table" must copy the bill's own item table: same headings, same column order, same cell text. Do not add, rename, recalculate or reformat anything. Use "" for an empty cell. For a multi-line cell use only its main printed line.`;
 
 async function callGroq(
   groq: Groq,
@@ -328,6 +333,16 @@ export async function POST(req: NextRequest) {
       rawPaymentText:
         String(parsed.rawPaymentText || "") ||
         (paymentAmount > 0 ? paymentAmount.toFixed(2) : ""),
+      table: {
+        headers: Array.isArray(parsed.table?.headers)
+          ? parsed.table.headers.map(String)
+          : [],
+        rows: Array.isArray(parsed.table?.rows)
+          ? parsed.table.rows.filter(Array.isArray).map((row) =>
+              (parsed.table?.headers ?? []).map((_, i) => String(row[i] ?? ""))
+            )
+          : [],
+      },
       websiteLinks: Array.isArray(parsed.websiteLinks)
         ? parsed.websiteLinks.map(String)
         : [],
