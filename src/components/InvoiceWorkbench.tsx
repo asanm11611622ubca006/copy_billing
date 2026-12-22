@@ -19,7 +19,11 @@ import {
   distributeRecalculatedVatAcrossTaxes,
 } from "@/lib/taxDistribution";
 import { BillItemsTable, type CellEdit } from "./BillItemsTable";
-import { downloadAsPdf, downloadAsPng } from "@/lib/exporter";
+import {
+  downloadAsPdf,
+  downloadAsPng,
+  renderPatchedCanvas,
+} from "@/lib/exporter";
 import { ExtractedDetailsPanel } from "./ExtractedDetailsPanel";
 import { OverlayPreviewCanvas } from "./OverlayPreviewCanvas";
 import {
@@ -32,6 +36,7 @@ import {
   AlertCircle,
   LogOut,
   X,
+  Printer,
 } from "lucide-react";
 
 function buildRowOrderedText(lines: OcrLine[], fallbackText: string): string {
@@ -160,6 +165,32 @@ function createSampleBillFile(): Promise<File> {
       resolve(new File([blob!], "sample-invoice.png", { type: "image/png" }));
     }, "image/png");
   });
+}
+
+// print only the edited bill, not the whole page
+function printBill(baseCanvas: HTMLCanvasElement, patches: OverlayPatch[]) {
+  const canvas = document.createElement("canvas");
+  renderPatchedCanvas(baseCanvas, patches, canvas);
+
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;width:0;height:0;border:0";
+  document.body.appendChild(frame);
+
+  const doc = frame.contentDocument!;
+  const style = doc.createElement("style");
+  style.textContent =
+    "@page{margin:0}body{margin:0}img{display:block;margin:auto;max-width:100%;max-height:100vh}";
+  doc.head.appendChild(style);
+
+  const img = doc.createElement("img");
+  img.onload = () => {
+    const win = frame.contentWindow!;
+    win.onafterprint = () => frame.remove();
+    win.focus();
+    win.print();
+  };
+  img.src = canvas.toDataURL("image/png");
+  doc.body.appendChild(img);
 }
 
 export function InvoiceWorkbench() {
@@ -638,6 +669,14 @@ export function InvoiceWorkbench() {
       {invoice && baseCanvas && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => printBill(baseCanvas, patches)}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-xs hover:bg-slate-50"
+            >
+              <Printer className="h-4 w-4 text-indigo-600" />
+              Print
+            </button>
             <button
               type="button"
               onClick={() => downloadAsPng(baseCanvas, patches)}
