@@ -12,7 +12,7 @@ export async function GET(
 
   const { username } = await context.params;
   const decoded = decodeURIComponent(username);
-  const details = getUserDetailsLast30Days(decoded);
+  const details = await getUserDetailsLast30Days(decoded);
 
   if (!details) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });

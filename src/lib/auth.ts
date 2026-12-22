@@ -110,7 +110,7 @@ export async function getAuthenticatedUser(): Promise<string | null> {
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   const decoded = parseSignedToken(token);
   if (!decoded || decoded.role !== "user" || !decoded.u) return null;
-  if (!isUserActive(decoded.u)) return null;
+  if (!(await isUserActive(decoded.u))) return null;
   return decoded.u;
 }
 

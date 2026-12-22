@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
   const username = typeof body?.username === "string" ? body.username : "";
   const password = typeof body?.password === "string" ? body.password : "";
 
-  const result = createUser(username, password);
+  const result = await createUser(username, password);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
@@ -28,7 +28,7 @@ export async function PATCH(req: NextRequest) {
   const username = typeof body?.username === "string" ? body.username : "";
   const active = Boolean(body?.active);
 
-  if (!setUserActive(username, active)) {
+  if (!(await setUserActive(username, active))) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
@@ -43,7 +43,7 @@ export async function DELETE(req: NextRequest) {
   const body = await req.json();
   const username = typeof body?.username === "string" ? body.username : "";
 
-  if (!deleteUser(username)) {
+  if (!(await deleteUser(username))) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 

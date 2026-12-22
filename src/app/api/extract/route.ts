@@ -353,7 +353,7 @@ export async function POST(req: NextRequest) {
 
     const calculated = recalculateInvoiceTotals(normalized);
 
-    recordActivity(
+    await recordActivity(
       fileType === "pdf" ? "pdf_upload" : "image_upload",
       username,
       {

@@ -7,6 +7,6 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const data = getAdminAnalytics();
+  const data = await getAdminAnalytics();
   return NextResponse.json(data);
 }

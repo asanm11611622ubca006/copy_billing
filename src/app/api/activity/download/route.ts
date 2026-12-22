@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     const currency =
       typeof body?.currency === "string" ? body.currency.trim() : undefined;
 
-    recordActivity(
+    await recordActivity(
       fileType === "pdf" ? "pdf_download" : "image_download",
       username,
       {

@@ -9,14 +9,14 @@ export async function POST(req: NextRequest) {
       typeof body?.username === "string" ? body.username.trim() : "";
     const password = typeof body?.password === "string" ? body.password : "";
 
-    if (!authenticateStoredUser(username, password)) {
+    if (!(await authenticateStoredUser(username, password))) {
       return NextResponse.json(
         { error: "Invalid Login ID or Password" },
         { status: 401 }
       );
     }
 
-    recordActivity("login", username);
+    await recordActivity("login", username);
 
     const token = createSessionToken(username);
     const res = NextResponse.json({ ok: true });
