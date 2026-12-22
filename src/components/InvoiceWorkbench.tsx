@@ -200,6 +200,7 @@ export function InvoiceWorkbench() {
   const [loading, setLoading] = useState(false);
 
   const [baseCanvas, setBaseCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [lastFileName, setLastFileName] = useState<string>("");
   const [ocrLines, setOcrLines] = useState<OcrLine[]>([]);
   const [extraAmount, setExtraAmount] = useState<number>(0);
   const [extraInput, setExtraInput] = useState<string>("0");
@@ -335,6 +336,7 @@ export function InvoiceWorkbench() {
     setStatus("Loading document...");
 
     try {
+      setLastFileName(file.name);
       const loaded = await loadDocumentToCanvas(file);
       if (cancelled()) return;
 
@@ -687,7 +689,22 @@ export function InvoiceWorkbench() {
             </button>
             <button
               type="button"
-              onClick={() => downloadAsPdf(baseCanvas, patches)}
+              onClick={async () => {
+                await downloadAsPdf(baseCanvas, patches);
+                fetch("/api/activity/download", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    fileType: "pdf",
+                    fileName: lastFileName || "adjusted-invoice.pdf",
+                    businessName: invoice.business.name,
+                    invoiceNumber: invoice.invoiceNumber,
+                    originalTotal: invoice.originalTotal,
+                    finalTotal: invoice.finalTotal,
+                    currency: invoice.currency,
+                  }),
+                }).catch(() => {});
+              }}
               className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-700"
             >
               <Download className="h-4 w-4" />

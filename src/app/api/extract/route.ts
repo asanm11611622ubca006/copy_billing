@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Groq from "groq-sdk";
-import { isAuthenticated } from "@/lib/auth";
+import { getAuthenticatedUser } from "@/lib/auth";
+import { recordActivity } from "@/lib/store";
 import { recalculateInvoiceTotals } from "@/lib/taxDistribution";
 import type { ExtractedInvoice } from "@/types/invoice";
 
@@ -157,7 +158,8 @@ function extractNumberFromLine(ocrText: string, pattern: RegExp): number {
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await isAuthenticated())) {
+    const username = await getAuthenticatedUser();
+    if (!username) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -171,6 +173,13 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const ocrText = typeof body?.ocrText === "string" ? body.ocrText.trim() : "";
+    const fileType = body?.fileType === "pdf" ? "pdf" : "image";
+    const fileName =
+      typeof body?.fileName === "string" ? body.fileName.trim() : undefined;
+    const fileSize =
+      typeof body?.fileSize === "number" && Number.isFinite(body.fileSize)
+        ? body.fileSize
+        : undefined;
 
     if (!ocrText) {
       return NextResponse.json(
@@ -343,6 +352,20 @@ export async function POST(req: NextRequest) {
     };
 
     const calculated = recalculateInvoiceTotals(normalized);
+
+    recordActivity(
+      fileType === "pdf" ? "pdf_upload" : "image_upload",
+      username,
+      {
+        fileName,
+        fileSize,
+        businessName: calculated.business.name || undefined,
+        invoiceNumber: calculated.invoiceNumber || undefined,
+        originalTotal: calculated.originalTotal,
+        finalTotal: calculated.finalTotal,
+        currency: calculated.currency,
+      }
+    );
 
     return NextResponse.json({
       invoice: calculated,
