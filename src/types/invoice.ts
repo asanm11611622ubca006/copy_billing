@@ -67,6 +67,7 @@ export interface ExtractedInvoice {
   paymentLabel: string;
   paymentAmount: number;
   rawPaymentText: string;
+  table?: { headers: string[]; rows: string[][] };
   websiteLinks: string[];
   otherText: string[];
 }

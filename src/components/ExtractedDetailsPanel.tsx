@@ -6,12 +6,14 @@ import { formatMoney } from "@/lib/taxDistribution";
 import { Building2, Globe, Receipt, Percent, FileText } from "lucide-react";
 
 interface Props {
+  itemsTable?: React.ReactNode;
   invoice: ExtractedInvoice;
   onUpdateTaxAmount: (taxId: string, newOriginalAmount: number) => void;
   onUpdateOriginalTotal: (newOriginalTotal: number) => void;
 }
 
 export function ExtractedDetailsPanel({
+  itemsTable,
   invoice,
   onUpdateTaxAmount,
   onUpdateOriginalTotal,
@@ -47,6 +49,8 @@ export function ExtractedDetailsPanel({
           </span>
         </div>
       </div>
+
+      {itemsTable}
 
       {/* Tax Distribution Section (Original VAT vs Recalculated VAT from Items) */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
